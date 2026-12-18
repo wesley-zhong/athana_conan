@@ -10,23 +10,6 @@
 
 namespace transport
 {
-    namespace
-    {
-        // 配置兜底：0 视为默认容量；超过协议帧长上限(MAX_PACKET_SIZE+16)的容量纯属
-        // 浪费，一并钳住。负数配置经 int→size_t 转换会变成超大值，也会被钳到这里——
-        // RingByteBuf 对非法容量是抛异常，而 Channel 构造发生在 libuv 回调里，
-        // 异常抛穿 C 栈是未定义行为，必须在构造前拦下
-        size_t clampBuffSize(size_t size)
-        {
-            if (size == 0)
-            {
-                return Channel::DEFAULT_BUFF_SIZE;
-            }
-            size_t maxFrame = (size_t)Channel::MAX_PACKET_SIZE + Channel::INNER_HEADER_LEN;
-            return size > maxFrame ? maxFrame : size;
-        }
-    }
-
     Channel::Channel(EventLoop* event_loop, uv_tcp_t* tcp,
                      size_t recvBuffSize, size_t sendBuffSize, ProtoMode protoMode)
                      : _eventLoop(event_loop), client(tcp),
@@ -34,10 +17,11 @@ namespace transport
                      userData(nullptr),
                      id(generateId()), proto_mode(protoMode)
     {
-        // 收发 ring 分开设容，容量可配（默认 64K，内部向上取 2 的幂，64K → 实际 128K）。
-        // 容量必须 ≥ 该连接最大帧长（协议上限 MAX_PACKET_SIZE+头长）：recv 小于最大入站帧时
-        // 帧没收全就写满 ring，uv_alloc_cb 按“ring 满且无完整帧”关连接；send 小于最大
-        // 出站帧时帧被 eventLoopWrite 静默丢弃——按业务实际最大帧长留足，不要盲目调小
+        // 收发 ring 分开设容，容量可配（传 0 取 DEFAULT_BUFF_SIZE=64K，内部向上取 2 的幂：
+        // 实际分配 128K，可用 128K-1）。缓冲上限就是这条连接能收发的最大帧长：
+        // 入站帧整帧 > 可用容量时 ring 写满也凑不出完整帧，uv_alloc_cb 按“ring 满”关连接；
+        // 出站帧 > 可用容量时被 eventLoopWrite 拒绝——业务有大帧时按实际最大帧长配置
+        // recv-buff-size/send-buff-size（配置检查见 checkBuffSize）
         recv_buffer = new core::ByteBuffer(clampBuffSize(recvBuffSize));
         send_buff = new core::ByteBuffer(clampBuffSize(sendBuffSize));
         heartbeat_timer.data = this;
@@ -48,6 +32,11 @@ namespace transport
     {
         delete recv_buffer;
         delete send_buff;
+        // 兜底：正常路径 uv_tcp_t 在 closeTcpCb 里就释放了，client 已置空。
+        // 非空说明这个 Channel 没走完 close 序列（如 loop 停机兜底时注册表里还挂着
+        // 未关闭的连接）：doRun 收尾已用 uv_walk 关闭全部残留句柄且不带回调，
+        // 此后不会再有 libuv 回调引用这块内存，这里直接释放
+        delete client;
     }
 
     // next_id 从 1 起发（先自增再取），0 永不发出去，保留为“无效 id”哨兵。
@@ -111,7 +100,7 @@ namespace transport
             }
             else
             {
-                ERR_LOG(" read error ", nread);
+                ERR_LOG("read error, nread = {} addr = {}", nread, this->getAddr());
             }
             this->close();
         }
@@ -182,26 +171,51 @@ namespace transport
         uv_read_stop((uv_stream_t*)client);
         // close 回调完成后由 onHandleClosed 解除 EventLoop 的注册持有；
         // 在途 uv_write 会被 libuv 以 UV_ECANCELED 取消，回调先于 tcp close 回调执行
-        uv_close((uv_handle_t*)client, [](uv_handle_t* h)
+        // libuv 调用 close_cb 之前已把句柄摘出 handle_queue，此后不再访问它，
+        // 所以回调里可以释放 uv_tcp_t（否则每个连接泄漏一个句柄）
+        uv_close((uv_handle_t*)client, closeTcpCb);
+        if (timer_inited_)
         {
-            static_cast<Channel*>(h->data)->onHandleClosed(h);
-        });
-        uv_close((uv_handle_t*)getTimer(), [](uv_handle_t* h)
+            uv_close((uv_handle_t*)getTimer(), closeTimerCb);
+        }
+        else
         {
-            static_cast<Channel*>(h->data)->onHandleClosed(h);
-        });
+            // 定时器从未初始化，不会有 close 回调替它报到，这里直接标记完成
+            timer_closed_ = true;
+        }
         _eventLoop->onClosed(this);
     }
 
-    void Channel::onHandleClosed(uv_handle_t* handle)
+    void Channel::closeTcpCb(uv_handle_t* handle)
     {
-        if (handle == (uv_handle_t*)client)
-        {
-            tcp_closed_ = true;
-        }
-        else if (handle == (uv_handle_t*)getTimer())
+        // handle->data 必须在释放句柄内存之前取出
+        Channel* channel = static_cast<Channel*>(handle->data);
+        // libuv 调用 close_cb 之前已把句柄摘出 handle_queue，之后不再访问它，
+        // 所以可以在这里释放 uv_tcp_t（原先没有任何地方释放，每个连接泄漏一个句柄）。
+        // 置空 client 后 ~Channel 的兜底 delete 不会重复释放
+        // uv_tcp_t 以 uv_stream_t/uv_handle_t 作为首成员，句柄指针即 tcp 指针，
+        // 这里的下行转换与 libuv 自己 close_cb 里惯用的写法一致
+        delete reinterpret_cast<uv_tcp_t*>(handle);
+        channel->client = nullptr;
+        // 报到可能触发 releaseChannel，最后一个 shared_ptr 由此析构 Channel，之后不能再碰 channel
+        channel->onHandleClosed(false);
+    }
+
+    void Channel::closeTimerCb(uv_handle_t* handle)
+    {
+        static_cast<Channel*>(handle->data)->onHandleClosed(true);
+    }
+
+    // timer=true 表示定时器句柄关闭完成，否则是 tcp 句柄
+    void Channel::onHandleClosed(bool timer)
+    {
+        if (timer)
         {
             timer_closed_ = true;
+        }
+        else
+        {
+            tcp_closed_ = true;
         }
         if (tcp_closed_ && timer_closed_)
         {
@@ -218,7 +232,7 @@ namespace transport
         bool needCallSend = send_buff->storage().readableBytes() == 0;
 
         int64 bodyLen = (int64)msg->ByteSizeLong();
-        // 帧长 = 头 + body：INNER 16B 头（msgLen+msgId+playerId+magicNum），
+        // 帧长 = 头 + body：INNER 20B 头（msgLen+msgId+playerId(8B)+magicNum），
         // CLIENT 12B 头（msgLen+msgId+magicNum），len 字段均不含自身 4B
         int headerLen = proto_mode == ProtoMode::INNER ? INNER_HEADER_LEN : CLIENT_HEADER_LEN;
         int lenOverhead = proto_mode == ProtoMode::INNER ? INNER_LEN_OVERHEAD : CLIENT_LEN_OVERHEAD;
@@ -250,9 +264,10 @@ namespace transport
         send_buff->writeInt32(msgId);
         if (proto_mode == ProtoMode::INNER)
         {
-            send_buff->writeInt32((uint32)(int32)playerId);
+            // playerId 按 8 字节补码原样写入，对端 Decoder 按位读回，64 位 id 不截断
+            send_buff->writeInt64((uint64) playerId);
         }
-        // 两种帧头都以魔数收尾：INNER 紧跟 playerId（@+12），CLIENT 紧跟 msgId（@+8）
+        // 两种帧头都以魔数收尾：INNER 紧跟 playerId（@+16），CLIENT 紧跟 msgId（@+8）
         send_buff->writeInt32(MAGIC_NUM);
         send_buff->writeBytes(packBuf, len);
         last_send_time = nowTime();
@@ -273,7 +288,7 @@ namespace transport
         bool needCallSend = send_buff->storage().readableBytes() == 0;
 
         int64 bodyLen = (int64)body.size();
-        // 帧长 = 头 + body：INNER 16B 头（msgLen+msgId+playerId+magicNum），
+        // 帧长 = 头 + body：INNER 20B 头（msgLen+msgId+playerId(8B)+magicNum），
         // CLIENT 12B 头（msgLen+msgId+magicNum），len 字段均不含自身 4B
         int headerLen = proto_mode == ProtoMode::INNER ? INNER_HEADER_LEN : CLIENT_HEADER_LEN;
         int lenOverhead = proto_mode == ProtoMode::INNER ? INNER_LEN_OVERHEAD : CLIENT_LEN_OVERHEAD;
@@ -293,9 +308,9 @@ namespace transport
         send_buff->writeInt32(msgId);
         if (proto_mode == ProtoMode::INNER)
         {
-            send_buff->writeInt32((uint32)(int32)playerId);
+            send_buff->writeInt64((uint64) playerId);
         }
-        // 两种帧头都以魔数收尾：INNER 紧跟 playerId（@+12），CLIENT 紧跟 msgId（@+8）
+        // 两种帧头都以魔数收尾：INNER 紧跟 playerId（@+16），CLIENT 紧跟 msgId（@+8）
         send_buff->writeInt32(MAGIC_NUM);
         // writeBytes 参数已是 const char*，body.data() 直接传入
         send_buff->writeBytes(body.data(), len);

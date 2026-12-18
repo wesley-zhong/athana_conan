@@ -21,7 +21,15 @@ class GameActor
 {
 public:
     static void initActors(ActorType actorType, int count);
-    static void execute(ActorType actorType, int hashCode, std::function<void()> func);
+
+    // 把任务投递到 actorType 按 hashCode 选出的 actor。返回 false 表示任务被丢弃
+    // （该类型 actor 未初始化，或 actor 已停止运行）；此时 func 不会被调用。
+    // 停机后 actors 里的指针全部失效，stopAll() 之后不要再调用
+    static bool execute(ActorType actorType, int hashCode, std::function<void()> func);
+
+    // 停止并销毁全部 actor（等各自信箱清空）。停机顺序上必须先停网络（不再有新消息
+    // 进 actor 信箱）再调这里；之后 actors 清空，execute 一律返回 false
+    static void stopActors();
 
 private:
     static std::vector<std::vector<core::actor::Actor*>> actors;

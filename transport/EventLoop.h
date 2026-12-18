@@ -42,7 +42,7 @@ public:
         send_buff_size_ = sendBuffSize;
     }
 
-    // 本 loop 上每条 Channel 的链路协议（INNER 服务器间 16B 头 / CLIENT 对外 12B 头），
+    // 本 loop 上每条 Channel 的链路协议（INNER 服务器间 20B 头 / CLIENT 对外 12B 头），
     // loop 上所有连接统一模式。须在 start() 之前设置，默认 INNER
     void setProtoMode(Channel::ProtoMode mode) {
         proto_mode_ = mode;

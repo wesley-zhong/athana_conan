@@ -6,6 +6,7 @@
 #include "google/protobuf/message.h"
 #include "common/Singleton.h"
 #include "common/ObjectPool.hpp"
+#include "log/XLog.h"
 #include "Channel.h"
 
 namespace transport {
@@ -16,13 +17,20 @@ transport::Dispatcher::Instance()->registerMsgHandler<MSG_TYPE>(MSGID, std::func
 struct MsgFunction {
     std::function<void *(void *, int)> parseParam; //this may be use obj pool
     std::function<void(int64_t, Channel *, void *)> invoke;
+    // 归还 parseParam 取得的池化消息（不调用业务函数）：消息解析成功但最终没有 invoke 时使用
+    std::function<void(void *)> discard;
 };
 
 class Dispatcher : public core::Singleton<Dispatcher> {
 public:
     Dispatcher() = default;
 
-    ~Dispatcher() = default;
+    ~Dispatcher() {
+        for (auto &kv: msgMap) {
+            delete kv.second;
+        }
+        msgMap.clear();
+    }
 
     template<typename T>
     void registerMsgHandler(int msgId, std::function<void(int64_t, T *)> msgFuc);
@@ -40,6 +48,19 @@ public:
     }
 
 private:
+    // 登记处理函数；同一 msgId 重复注册时释放旧的，避免泄漏并让“后注册覆盖先注册”有日志可查。
+    // 注册只应在启动阶段（单线程）完成，这里不加锁
+    void putMsgFunction(int msgId, MsgFunction *msgFunction) {
+        auto it = msgMap.find(msgId);
+        if (it != msgMap.end()) {
+            WARN_LOG("msgId = {} handler registered again, the previous one is replaced", msgId);
+            delete it->second;
+            it->second = msgFunction;
+            return;
+        }
+        msgMap.emplace(msgId, msgFunction);
+    }
+
     std::unordered_map<int, MsgFunction *> msgMap;
 };
 
@@ -61,7 +82,10 @@ void Dispatcher::registerMsgHandler(int msgId, std::function<void(int64_t, T *)>
         msgFuc(playerId, (T *) msg);
         core::ObjPool::Release<T>((T *) msg);
     };
-    msgMap[msgId] = msgFunction;
+    msgFunction->discard = [](void *msg) {
+        core::ObjPool::Release<T>((T *) msg);
+    };
+    putMsgFunction(msgId, msgFunction);
 }
 
 template<typename T>
@@ -82,7 +106,10 @@ void Dispatcher::registerMsgHandler(int msgId, std::function<void(Channel *, T *
         msgFuc(channel, static_cast<T *>(msg));
         core::ObjPool::Release<T>(static_cast<T *>(msg));
     };
-    msgMap[msgId] = msgFunction;
+    msgFunction->discard = [](void *msg) {
+        core::ObjPool::Release<T>(static_cast<T *>(msg));
+    };
+    putMsgFunction(msgId, msgFunction);
 }
 
 

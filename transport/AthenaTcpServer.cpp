@@ -21,6 +21,7 @@ namespace transport
             return false;
         }
         // 1. 先启动 boss：建立各 worker 的 ipc pipe server
+        Channel::checkBuffSize("tcp server", channel_recv_buff_size_, channel_send_buff_size_);
         boss_ = std::make_shared<ServerEventLoop>(this, event_trigger.get(), eventLoopNum);
         boss_->bind(bindPort);
         boss_->start();

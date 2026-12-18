@@ -58,7 +58,7 @@ public:
     // 每条连接收/发缓冲容量（字节），0 表示用默认(64K)。须在 start() 之前调用
     TcpClient& setChannelBuffSize(size_t recvBuffSize, size_t sendBuffSize);
 
-    // 所有出站连接的链路协议：INNER 服务器间 16B 头（默认）/ CLIENT 对外客户端 12B 头。
+    // 所有出站连接的链路协议：INNER 服务器间 20B 头（默认）/ CLIENT 对外客户端 12B 头。
     // 须在 start() 之前调用
     TcpClient& setProtoMode(Channel::ProtoMode mode);
 

@@ -34,4 +34,11 @@ namespace transport
         // int16 只有 2 字节，多拷贝会写穿目标缓冲区
         memcpy(body, &nValue, 2);
     }
+
+    uint64 ByteUtils::readInt64(const void* body)
+    {
+        uint64 value = 0;
+        memcpy(&value, body, 8);
+        return core::Endian::fromNetwork64(value);
+    }
 } // namespace transport

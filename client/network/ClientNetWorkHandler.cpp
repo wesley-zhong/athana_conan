@@ -53,13 +53,17 @@ void ClientNetWorkHandler::onMsg(transport::Channel *channel, void *buff, int le
             break;
     }
     INFO_LOG("  === ------------on read len={} remote addr ={}  msgId= {}", len, channel->getAddr(), decoded.msgId);
-    core::actor::ActorSystem::instance().execute(logicActors[2 % logicActors.size()],
+    if (!core::actor::ActorSystem::instance().execute(logicActors[2 % logicActors.size()],
                                            [playerId = decoded.playerId,
                                             msg_function = decoded.msg_function,
                                             channel_ptr = decoded.channel_ptr,
                                             msg = decoded.msg]() {
                                                msg_function->invoke(playerId, channel_ptr.get(), msg);
-                                           });
+                                           }))
+    {
+        // actor 拒收：msg 不会经 invoke 归还对象池，这里必须自己归还
+        transport::Decoder::discard(&decoded);
+    }
 }
 
 

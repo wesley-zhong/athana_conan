@@ -59,13 +59,17 @@ void GateClientNetWorkHandler::onMsg(transport::Channel* channel, void* buff, in
                  decoded.bodyLen, hashCode);
     }
 
-    GateActor::execute(LOGIC, hashCode, [playerId = decoded.playerId,
+    if (!GateActor::execute(LOGIC, hashCode, [playerId = decoded.playerId,
                            msg_function = decoded.msg_function,
                            channel_ptr = decoded.channel_ptr,
                            msg = decoded.msg]()
                        {
                            msg_function->invoke(playerId, channel_ptr.get(), msg);
-                       });
+                       }))
+    {
+        // actor 拒收：msg 不会经 invoke 归还对象池，这里必须自己归还
+        transport::Decoder::discard(&decoded);
+    }
 }
 
 void GateClientNetWorkHandler::onEventTrigger(transport::Channel* channel, transport::TriggerEventEnum reason)

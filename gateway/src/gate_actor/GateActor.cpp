@@ -3,6 +3,7 @@
 //
 
 #include "GateActor.h"
+#include "log/XLog.h"
 
 
 std::vector<std::vector<core::actor::Actor*>> GateActor::actors(ACTOR_TYPE_COUNT);
@@ -34,13 +35,23 @@ void GateActor::initActors(ActorType actorType, int count)
 }
 
 
-void GateActor::execute(ActorType actorType, int hashCode, std::function<void()> func)
+bool GateActor::execute(ActorType actorType, int hashCode, std::function<void()> func)
 {
     auto& bucket = actors[(int)actorType];
     if (bucket.empty())
     {
         ERR_LOG("actor type [{}] not initialized, drop task", actorTypeName(actorType));
-        return;
+        return false;
     }
-    bucket[static_cast<size_t>(hashCode) % bucket.size()]->execute(std::move(func));
+    return bucket[static_cast<size_t>(hashCode) % bucket.size()]->execute(std::move(func));
+}
+
+void GateActor::stopActors()
+{
+    // ActorSystem::stopAll 会销毁全部 actor；先清空本地指针表，不留悬垂指针
+    for (auto& bucket : actors)
+    {
+        bucket.clear();
+    }
+    core::actor::ActorSystem::instance().stopAll();
 }

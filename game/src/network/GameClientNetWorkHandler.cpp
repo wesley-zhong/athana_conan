@@ -53,14 +53,21 @@ void GameClientNetWorkHandler::onMsg(transport::Channel* channel, void* buff, in
     }
     // INFO_LOG("=== on read   channel ={}  msgId={}  len ={}", channel->getAddr(), decoded.msgId, decoded.bodyLen);
 
-    int hashCode = (int)((uintptr_t)channel);
-    GameActor::execute(LOGIC, hashCode, [playerId = decoded.playerId,
-                                         msg_function = decoded.msg_function,
-                                         channel_ptr = decoded.channel_ptr,
-                                         msg = decoded.msg]()
+    // 用连接 id 做 hash：同一连接的消息串行到同一 actor，避免乱序。
+    // 不能用指针地址：Channel 至少 8 字节对齐，低 3 位恒为 0，actor 数是 2 的幂时
+    // 取模结果恒为 0，全部消息挤到第一个 actor（见 GameActor::execute）
+    int hashCode = (int)channel->getId();
+    if (!GameActor::execute(LOGIC, hashCode, [playerId = decoded.playerId,
+                                              msg_function = decoded.msg_function,
+                                              channel_ptr = decoded.channel_ptr,
+                                              msg = decoded.msg]()
                                            {
                                                msg_function->invoke(playerId, channel_ptr.get(), msg);
-                                           });
+                                           }))
+    {
+        // actor 拒收：msg 不会经 invoke 归还对象池，这里必须自己归还
+        transport::Decoder::discard(&decoded);
+    }
 }
 
 void GameClientNetWorkHandler::onEventTrigger(transport::Channel* channel, transport::TriggerEventEnum reason)

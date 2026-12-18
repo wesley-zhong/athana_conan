@@ -26,6 +26,11 @@ void GatewayServerNetWorkHandler::startLogicThread(int ioThreadNum, int logicThr
     GateActor::initActors(LOGIC, logicThreadNum);
 }
 
+void GatewayServerNetWorkHandler::stopLogicThread()
+{
+    GateActor::stopActors();
+}
+
 void GatewayServerNetWorkHandler::onConnect(transport::Channel* channel)
 {
     INFO_LOG("++++++++  on new connection ={}", channel->getAddr());
@@ -64,14 +69,21 @@ void GatewayServerNetWorkHandler::onMsg(transport::Channel* channel, void* buff,
 
     // TODO(route): 未注册转发的 msgId 在这里原样转发给 game；
     // buff 是 loop 线程共享的 scratch（下个包就会复用），转发必须同步拷贝
-    int msgThreadHashCode = (int)((uintptr_t)channel);
-    GateActor::execute(LOGIC, msgThreadHashCode, [playerId = decoded.playerId,
+    // 用连接 id 做 hash：同一客户端连接的消息串行到同一 actor，避免乱序。
+    // 不能用指针地址：Channel 至少 8 字节对齐，低 3 位恒为 0，actor 数是 2 的幂时
+    // 取模结果恒为 0，全部消息挤到第一个 actor
+    int msgThreadHashCode = (int)channel->getId();
+    if (!GateActor::execute(LOGIC, msgThreadHashCode, [playerId = decoded.playerId,
                            msg_function = decoded.msg_function,
                            channel_ptr = decoded.channel_ptr,
                            msg = decoded.msg]()
                        {
                            msg_function->invoke(playerId, channel_ptr.get(), msg);
-                       });
+                       }))
+    {
+        // actor 拒收：msg 不会经 invoke 归还对象池，这里必须自己归还
+        transport::Decoder::discard(&decoded);
+    }
 }
 
 
@@ -109,7 +121,7 @@ void GatewayServerNetWorkHandler::proxyMsgToGame(transport::Channel* channel, ch
     for (auto& destChannel : channels)
     {
         // 客户端帧头无 playerId（12B：msgLen+msgId+magicNum），转发时拆出 body 重新封成
-        // 内部 16B 帧，归属玩家目前没有会话表可查，先填 0（登录后 game 侧以 proto roleid 为准）
+        // 内部 20B 帧，归属玩家目前没有会话表可查，先填 0（登录后 game 侧以 proto roleid 为准）
         const char* body = frame.data() + transport::Channel::CLIENT_HEADER_LEN;
         int bodyLen = frameLen - transport::Channel::CLIENT_HEADER_LEN;
         destChannel->sendRawMsg(transport::ByteUtils::readInt32(frame.data() + 4), body, bodyLen, 0);

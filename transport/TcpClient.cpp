@@ -29,6 +29,7 @@ void TcpClient::start(int eventLoopNum) {
     if (eventLoopNum < 1) {
         eventLoopNum = 1;
     }
+    Channel::checkBuffSize("tcp client", channel_recv_buff_size_, channel_send_buff_size_);
     loops.reserve(eventLoopNum);
     for (int i = 0; i < eventLoopNum; i++) {
         // asyncs 在 loop 线程初始化，与 AthenaTcpServer 相同：先建后 start，

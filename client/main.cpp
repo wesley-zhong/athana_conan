@@ -30,7 +30,7 @@ static std::condition_variable g_cv;
 static std::mutex g_mutex;
 
 void handleSignal(int signum) {
-    INFO_LOG("Received signal {} exiting...", signum);
+    // 信号处理函数里不写日志（spdlog 不是异步信号安全的）：只置原子标志并唤醒主线程
     g_running = false;
     g_cv.notify_all(); // 唤醒主线程
 }
@@ -80,6 +80,12 @@ int main(int argc, char **argv) {
         std::unique_lock<std::mutex> lock(g_mutex);
         g_cv.wait(lock, [] { return !g_running.load(); });
     }
+
+    INFO_LOG("service stopping...");
+    // 先停网络（不再有新消息进 actor 信箱），再停 actor（等信箱剩余任务跑完）
+    tcp_client.stop();
+    core::actor::ActorSystem::instance().stopAll();
+    ClientNetWorkHandler::logicActors.clear();
 
     INFO_LOG("service exited");
 

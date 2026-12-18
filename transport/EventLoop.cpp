@@ -99,7 +99,7 @@ void EventLoop::uv_read_cb(uv_stream_t *client, ssize_t nread, const uv_buf_t *b
         int packageLen = channel->peekNextPackLen();
         if (packageLen < 0) {
             if (packageLen == -2) {
-                ERR_LOG("illegal packet len from {}, close it len ={}", channel->getAddr(), packageLen);
+                ERR_LOG("illegal packet len or bad magic from {}, close it ret ={}", channel->getAddr(), packageLen);
                 channel->close();
             }
             return;
@@ -256,7 +256,18 @@ void EventLoop::doRun() {
             uv_close(handle, nullptr);
         }
     }, nullptr);
-    uv_run(_loop, UV_RUN_NOWAIT); // 让 close 回调跑完
+    // 让 close 回调全部跑完（含 Channel::onHandleClosed → releaseChannel）再关 loop。
+    // 回调里还可能再 uv_close 句柄，所以每轮之后重扫一次，直到 loop 上没有活跃句柄。
+    // 正常情况下此刻句柄都已是 closing 状态，uv_run 只跑回调、不会被 IO 阻塞；
+    // 但这段是兜底路径，保险起见限制轮数，绝不在这里无限等
+    for (int round = 0; round < 64 && uv_loop_alive(_loop); round++) {
+        uv_run(_loop, UV_RUN_NOWAIT);
+        uv_walk(_loop, [](uv_handle_t *handle, void *) {
+            if (!uv_is_closing(handle)) {
+                uv_close(handle, nullptr);
+            }
+        }, nullptr);
+    }
     execute(); // 排干收尾任务（channel 兜底析构等）
     if (uv_loop_close(_loop) != 0) {
         WARN_LOG("uv_loop_close not clean, leaked handles in loop");
@@ -338,6 +349,8 @@ void EventLoop::startHeartbeatTimer(Channel *channel) {
         ERR_LOG("XXXXXXXXXX  uv_timer_init  erro ret ={}", erro);
         return;
     }
+    // 记录定时器已初始化：Channel::closeInLoop 只关闭 init 过的定时器
+    channel->markTimerInited();
     channel->initPackTime();
     uint64 interval = _eventTrigger != nullptr ? _eventTrigger->timerIntervalMs() : 3000;
     erro = uv_timer_start(channel->getTimer(), uv_on_timer, interval, interval);

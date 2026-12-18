@@ -19,6 +19,9 @@ namespace transport
         static uint16 readInt16(const void* body);
 
         static void writeInt16(void* body, uint16 value);
+
+        // 读 8 字节网络字节序（大端）整数，按位返回：调用方按需转成 int64/uint64
+        static uint64 readInt64(const void* body);
     };
 } // namespace transport
 

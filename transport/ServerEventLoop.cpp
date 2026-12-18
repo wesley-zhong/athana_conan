@@ -234,12 +234,23 @@ void ServerEventLoop::uv_on_pipe_connection(uv_stream_t *server, int status) {
         uv_close((uv_handle_t *) session, [](uv_handle_t *h) { delete (uv_pipe_t *) h; });
         return;
     }
-    self->sessions_[idx] = session;
-    self->ready_workers_.fetch_add(1);
+    // 同一 worker 只应连一次（EventLoop::connectIpc 只对一个 ipc_pipe_ 发起一次连接）。
+    // 万一重连/重复接入，旧的会话 pipe 直接释放，否则被覆盖后泄漏；ready_workers_ 只在
+    // 该下标首次接入时递增，重复接入不会让 waitWorkersReady 提前放行
+    if (self->sessions_[idx] == nullptr)
+    {
+        self->ready_workers_.fetch_add(1);
+    }
+    else
+    {
+        WARN_LOG("worker#{} ipc session established again, closing the previous one", idx);
+        uv_close((uv_handle_t *) self->sessions_[idx], [](uv_handle_t *h) { delete (uv_pipe_t *) h; });
+    }
     {
         std::lock_guard<std::mutex> lk(self->ready_mtx_);
         self->ready_cv_.notify_all();
     }
+    self->sessions_[idx] = session;
     INFO_LOG("--- worker#{} ipc session established", idx);
 }
 

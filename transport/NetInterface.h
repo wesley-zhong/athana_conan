@@ -4,7 +4,6 @@
 
 #ifndef ATHENA_NETINTERFACE_H
 #define ATHENA_NETINTERFACE_H
-#include "NetInterface.h"
 #include "transport/EventDefs.h"
 
 namespace transport {

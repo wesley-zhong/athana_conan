@@ -40,9 +40,46 @@ static std::mutex g_mutex;
 
 void handleSignal(int signum)
 {
-    INFO_LOG("Received signal {} exiting...", signum);
+    // 信号处理函数里不写日志（spdlog 不是异步信号安全的）：只置原子标志并唤醒主线程
     g_running = false;
-    g_cv.notify_all(); // 唤醒主线程
+    g_cv.notify_all(); // 唤醒主线程，由主线程完成停机与日志
+}
+
+// dao 自测：写一条 Mongo 记录再读回，Redis 同理。只在 server.dao-self-test = true 时执行
+static void runDaoSelfTest()
+{
+    // only for test -- begin
+    RoleDO roleDo;
+    roleDo.name = "kkkk_name_2";
+    roleDo._id = 99999;
+    RoleDAO roleDao;
+    bool ret = roleDao.update(roleDo);
+    INFO_LOG("ROLE DO ID ={} updated ret ={}", roleDo._id, ret);
+    int64 userId = 99999;
+    std::optional<RoleDO> pRoleDO = roleDao.find_one(userId);
+    if (pRoleDO)
+    {
+        const RoleDO& foundRole = pRoleDO.value();
+        INFO_LOG(" role id ={} name ={}", foundRole._id, foundRole.name);
+    }
+
+    // redis cache demo (mirrors the mongo DAO demo above)
+    RoleDO cacheDo;
+    cacheDo._id = 99999;
+    cacheDo.name = "redis_kkkk11";
+    RoleCacheDAO roleCache;
+    bool cacheRet = roleCache.update(cacheDo._id, cacheDo);
+    INFO_LOG("REDIS DO id={} update ret={}", cacheDo._id, cacheRet);
+    std::optional<RoleDO> cachedRole = roleCache.find_one(99999);
+    if (cachedRole)
+    {
+        INFO_LOG("redis cache role id={} name={}", cachedRole->_id, cachedRole->name);
+    }
+    else
+    {
+        ERR_LOG("redis cache role 99999 miss");
+    }
+    // only for test -- end
 }
 
 int main(int argc, char** argv)
@@ -137,49 +174,33 @@ int main(int argc, char** argv)
     if (!tcp_server.bind(serverPort).start(config.get("server", "event-loop-num", 1)))
     {
         ERR_LOG("tcp server start failed, port ={}", serverPort);
+        // 启动到这一步已经拉起 actor 线程，失败退出前必须收掉，否则 ActorSystem 单例在
+        // main 返回后的静态析构里才停线程，届时日志等单例可能已析构
+        GameServerNetWorkHandler::stopLogicThread();
         return -6;
     }
-    // only for test -- begin
-    RoleDO roleDo;
-    roleDo.name = "kkkk_name_2";
-    roleDo._id = 99999;
-    RoleDAO roleDao;
-    bool ret = roleDao.update(roleDo);
-    INFO_LOG("ROLE DO ID ={} updated ret ={}", roleDo._id, ret);
-    int64 userId = 99999;
-    std::optional<RoleDO> pRoleDO = roleDao.find_one(userId);
-    if (pRoleDO)
-    {
-        const RoleDO& foundRole = pRoleDO.value();
-        INFO_LOG(" role id ={} name ={}", foundRole._id, foundRole.name);
-    }
 
-    // redis cache demo (mirrors the mongo DAO demo above)
-    RoleDO cacheDo;
-    cacheDo._id = 99999;
-    cacheDo.name = "redis_kkkk11";
-    RoleCacheDAO roleCache;
-    bool cacheRet = roleCache.update(cacheDo._id, cacheDo);
-    INFO_LOG("REDIS DO id={} update ret={}", cacheDo._id, cacheRet);
-    std::optional<RoleDO> cachedRole = roleCache.find_one(99999);
-    if (cachedRole)
+    // dao 自测代码（每次启动会写一条 Mongo + Redis 记录），默认关闭
+    if (config.get("server", "dao-self-test", false))
     {
-        INFO_LOG("redis cache role id={} name={}", cachedRole->_id, cachedRole->name);
+        runDaoSelfTest();
     }
-    else
-    {
-        ERR_LOG("redis cache role 99999 miss");
-    }
-
 
     INFO_LOG("==========================  wait release");
     std::this_thread::sleep_for(std::chrono::seconds(5));
+
 
     // 💡 主线程阻塞等待，无限期休眠（CPU 占用≈0）
     {
         std::unique_lock<std::mutex> lock(g_mutex);
         g_cv.wait(lock, [] { return !g_running.load(); });
     }
+
+    INFO_LOG("service stopping...");
+    // 停机顺序：先停网络（不再有新消息进 actor 信箱，在途连接全部关闭）→ 再停 actor
+    // （等信箱里剩余任务跑完）→ ActorSystem 析构时已是空表
+    tcp_server.stop();
+    GameServerNetWorkHandler::stopLogicThread();
 
     INFO_LOG("service exited");
     return 0;

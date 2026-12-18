@@ -31,7 +31,7 @@ static std::mutex g_mutex;
 
 void handleSignal(int signum)
 {
-    INFO_LOG("Received signal {} exiting...", signum);
+    // 信号处理函数里不写日志（spdlog 不是异步信号安全的）：只置原子标志并唤醒主线程
     g_running = false;
     g_cv.notify_all(); // 唤醒主线程
 }
@@ -89,6 +89,8 @@ int main(int argc, char** argv)
     if (!tcp_server.bind(serverPort).start(config.get("server", "event-loop-num", 2)))
     {
         ERR_LOG("tcp server start failed, port ={}", serverPort);
+        // 已经拉起 actor 线程，失败退出前必须收掉（否则会拖到静态析构阶段才停）
+        RouterServerNetWorkHandler::stopLogicThread();
         return -4;
     }
 
@@ -98,6 +100,11 @@ int main(int argc, char** argv)
         std::unique_lock<std::mutex> lock(g_mutex);
         g_cv.wait(lock, [] { return !g_running.load(); });
     }
+
+    INFO_LOG("service stopping...");
+    // 停机顺序：先停网络（不再有新消息进 actor 信箱）→ 再停 actor（等信箱剩余任务跑完）
+    tcp_server.stop();
+    RouterServerNetWorkHandler::stopLogicThread();
 
     INFO_LOG("service exited");
     return 0;

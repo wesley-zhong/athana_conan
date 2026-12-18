@@ -3,6 +3,7 @@
 //
 
 #include "GameActor.h"
+#include "log/XLog.h"
 
 
 std::vector<std::vector<core::actor::Actor*>> GameActor::actors(ACTOR_TYPE_COUNT);
@@ -32,13 +33,24 @@ void GameActor::initActors(ActorType actorType, int count)
 }
 
 
-void GameActor::execute(ActorType actorType, int hashCode, std::function<void()> func)
+bool GameActor::execute(ActorType actorType, int hashCode, std::function<void()> func)
 {
     auto& bucket = actors[(int)actorType];
     if (bucket.empty())
     {
         ERR_LOG("actor type [{}] not initialized, drop task", actorTypeName(actorType));
-        return;
+        return false;
     }
-    bucket[static_cast<size_t>(hashCode) % bucket.size()]->execute(std::move(func));
+    return bucket[static_cast<size_t>(hashCode) % bucket.size()]->execute(std::move(func));
+}
+
+void GameActor::stopActors()
+{
+    // 先清空本地指针表（ActorSystem::stopAll 之后这些指针全部失效），再停机：
+    // stopAll 内部按 actor 逐个 stop，等信箱清空后线程才退出
+    for (auto& bucket : actors)
+    {
+        bucket.clear();
+    }
+    core::actor::ActorSystem::instance().stopAll();
 }

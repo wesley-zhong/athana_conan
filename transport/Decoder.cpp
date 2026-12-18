@@ -20,8 +20,8 @@ void Decoder::parseHeader(Channel* channel, void* buff, int len, DecodedMsg* out
     }
     char* frame = static_cast<char*>(buff);
     // 魔数不匹配的帧正常进不到这里（peekNextPackLen 已拦），此处兜底防错解；
-    // 两种链路帧头都以魔数收尾：INNER@+12、CLIENT@+8
-    int magicOff = inner ? 12 : 8;
+    // 两种链路帧头都以魔数收尾：INNER@+16、CLIENT@+8
+    int magicOff = inner ? Channel::INNER_HEADER_LEN - 4 : 8;
     if (ByteUtils::readInt32(frame + magicOff) != Channel::MAGIC_NUM)
     {
         ERR_LOG("bad magic num from frame, msgId ={}", ByteUtils::readInt32(frame + 4));
@@ -32,7 +32,8 @@ void Decoder::parseHeader(Channel* channel, void* buff, int len, DecodedMsg* out
     }
     if (inner)
     {
-        out->playerId = (int64_t)(int32_t)ByteUtils::readInt32(frame + 8);
+        // playerId 占 8 字节，按位原样读回（与发送侧 writeInt64 逐位一致）
+        out->playerId = (int64_t) ByteUtils::readInt64(frame + 8);
     }
     // CLIENT 帧头无 playerId 字段，保持默认 0：未登录消息本就无归属，
     // 已登录消息的归属由 gateway 查会话补齐（body 内 proto 也带 roleid）
@@ -70,6 +71,16 @@ DecodeResult Decoder::decodeMsg(Channel* channel, DecodedMsg* out)
         return DecodeResult::PARSE_FAILED;
     }
     return DecodeResult::OK;
+}
+
+void Decoder::discard(DecodedMsg* out)
+{
+    if (out == nullptr || out->msg == nullptr || out->msg_function == nullptr)
+    {
+        return;
+    }
+    out->msg_function->discard(out->msg);
+    out->msg = nullptr;
 }
 
 } // namespace transport
