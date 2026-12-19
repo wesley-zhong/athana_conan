@@ -27,6 +27,11 @@ public:
     // 停机后 actors 里的指针全部失效，stopAll() 之后不要再调用
     static bool execute(ActorType actorType, int hashCode, std::function<void()> func);
 
+    // 玩家归属消息的分片键：同一 playerId 恒定映射到同一个 LOGIC actor，Player 对象因此
+    // 只被一个 actor 线程访问。取低 32 位，与 PlayerMgr 的查表键（uint32 pid）一致。
+    // 未归属消息（握手/心跳等，playerId=0）统一落到同一分片
+    static int playerHashCode(int64_t playerId);
+
     // 停止并销毁全部 actor（等各自信箱清空）。停机顺序上必须先停网络（不再有新消息
     // 进 actor 信箱）再调这里；之后 actors 清空，execute 一律返回 false
     static void stopActors();

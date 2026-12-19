@@ -32,6 +32,15 @@ public:
         delete dataDO_;
     }
 
+    // 释放上一局的数据对象并清脏标记。注意 is_dirty 在基类 BaseModule 的 protected 区，
+    // 未经限定名会在这里查找不到
+    void reset() override
+    {
+        delete dataDO_;
+        dataDO_ = nullptr;
+        BaseModule::is_dirty = false;
+    }
+
     virtual void fromDO(DO* pDO) = 0;
 
     void loadDataFromDB() override
@@ -43,6 +52,8 @@ public:
             fromDO(nullptr);
             return;
         }
+        // 先释放上一次加载留下的数据对象，再接管新的
+        delete dataDO_;
         dataDO_ = new DO(ret.value());
         fromDO(dataDO_);
     }

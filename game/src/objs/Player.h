@@ -25,8 +25,6 @@ public:
         setChannel(channel);
     }
 
-    void initModules();
-
     Player(const Player& player)
     {
         this->pid = player.pid;
@@ -55,7 +53,26 @@ public:
         return pid;
     }
 
-    // call on io thread
+    uint64_t getSid() const
+    {
+        return sid;
+    }
+
+    // 创建本 Player 的全部模块。幂等：已经建过（或上次建了一部分）就先清掉再按当前
+    // 模块清单重建，重复调用不会叠加模块。模块在 recycle 时释放（见 release），
+    // 所以 Player 每次从对象池取出复用都要重新调用一次
+    void initModules();
+
+    // 归还对象池之前的收尾：释放模块并断开对连接的持有。
+    // Player 是池对象，析构要到下一次 acquire 才发生，不能把清理寄托在析构函数上；
+    // 模块的 owner 指针绑定了本对象，离开本局后必须销毁。池取出时对象被原地重建
+    // （成员回到初始值），这里只需处理跨局会泄漏的资源
+    void release()
+    {
+        moduleContainer->clear();
+        channel.reset();
+    }
+
     void loadDataFormDB();
 
     // call on logic thread

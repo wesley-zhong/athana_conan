@@ -10,12 +10,24 @@
 // 先包含 Player.h 的编译单元走到这里时 guard 已生效，拿到的是未声明的 Player
 class Player;
 
+// 模块基类：析构必须是虚的——模块统一经 BaseModule* 保管和销毁（ModuleContainer::clear），
+// 非虚析构会让 Module<DO> 的 ~Module 不执行，dataDO_ 泄漏
 class BaseModule
 {
 public:
     BaseModule(Player* player)
     {
         owner = player;
+    }
+
+    virtual ~BaseModule() = default;
+
+    // 重置为“新对象”状态：Player 从对象池取出复用时调用。模块对象本身保留（构造带
+    // owner/dao 绑定，重建没有意义），只清掉上一局留下的数据。默认实现清脏标记；
+    // 持有数据的派生类必须覆盖并释放自己的数据对象
+    virtual void reset()
+    {
+        is_dirty = false;
     }
 
     virtual void onLogin() = 0;

@@ -21,6 +21,8 @@ void Player::sendMsg(int msgId, std::shared_ptr<google::protobuf::Message> msg)
 
 void Player::initModules()
 {
+    // 幂等：池对象可能带着上一局没清掉的模块被复用，先释放再按清单重建
+    moduleContainer->clear();
     REGISTER_MODULE(RoleModule);
 }
 

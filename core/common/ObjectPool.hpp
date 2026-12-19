@@ -243,7 +243,7 @@ private:
 namespace ObjPool {
     template<typename T>
     ObjectPool<T> &GetPool() {
-        static ObjectPool<T> s_pool(0, 4096);
+        static ObjectPool<T> s_pool(0, 65536);
         return s_pool;
     }
 

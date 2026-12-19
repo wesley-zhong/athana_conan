@@ -44,6 +44,11 @@ bool GameActor::execute(ActorType actorType, int hashCode, std::function<void()>
     return bucket[static_cast<size_t>(hashCode) % bucket.size()]->execute(std::move(func));
 }
 
+int GameActor::playerHashCode(int64_t playerId)
+{
+    return static_cast<int>(static_cast<uint32>(playerId));
+}
+
 void GameActor::stopActors()
 {
     // 先清空本地指针表（ActorSystem::stopAll 之后这些指针全部失效），再停机：

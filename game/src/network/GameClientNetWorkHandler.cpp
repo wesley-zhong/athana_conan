@@ -53,10 +53,13 @@ void GameClientNetWorkHandler::onMsg(transport::Channel* channel, void* buff, in
     }
     // INFO_LOG("=== on read   channel ={}  msgId={}  len ={}", channel->getAddr(), decoded.msgId, decoded.bodyLen);
 
-    // 用连接 id 做 hash：同一连接的消息串行到同一 actor，避免乱序。
-    // 不能用指针地址：Channel 至少 8 字节对齐，低 3 位恒为 0，actor 数是 2 的幂时
-    // 取模结果恒为 0，全部消息挤到第一个 actor（见 GameActor::execute）
-    int hashCode = (int)channel->getId();
+    // 分片到 LOGIC actor：带 playerId 的消息按 playerId 分片，同一玩家的消息串行到同一个 actor；
+    // 未归属消息（握手/心跳，playerId=0）按连接 id 分片，保持同一连接上的顺序。
+    // 不能用指针地址做 hash：Channel 至少 8 字节对齐，低 3 位恒为 0，actor 数是 2 的幂时
+    // 取模结果恒为 0，全部消息挤到第一个 actor
+    int hashCode = decoded.playerId != 0
+                       ? GameActor::playerHashCode(decoded.playerId)
+                       : (int)channel->getId();
     if (!GameActor::execute(LOGIC, hashCode, [playerId = decoded.playerId,
                                               msg_function = decoded.msg_function,
                                               channel_ptr = decoded.channel_ptr,
