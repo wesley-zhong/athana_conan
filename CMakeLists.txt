@@ -83,3 +83,11 @@ add_subdirectory(game)
 add_subdirectory(gateway)
 add_subdirectory(router)
 add_subdirectory(client)
+
+# 单元测试（CTest 驱动）。include(CTest) 必须在根目录：它定义 BUILD_TESTING 选项并让 ctest
+# 能从构建根目录发现用例（放在子目录里 ctest 会报 "Total Tests: 0"）。
+# 默认开启；-DBUILD_TESTING=OFF 可关闭。放在全部模块之后：测试目标引用已定义的 transport 目标
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

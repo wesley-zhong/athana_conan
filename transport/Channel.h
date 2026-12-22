@@ -17,6 +17,15 @@ namespace transport {
 class EventLoop;
 class Channel;
 
+// 测试探针：单元测试需要在不建连接的情况下直接调用 Channel 的私有收发路径。
+// 仅当定义了 ATHENA_TRANSPORT_TESTING（测试目标专用编译定义）时才生效，生产代码不受影响
+#if defined(ATHENA_TRANSPORT_TESTING)
+struct ChannelTestAccess;
+#define ATHENA_CHANNEL_TEST_FRIEND friend struct ChannelTestAccess;
+#else
+#define ATHENA_CHANNEL_TEST_FRIEND
+#endif
+
 struct WritePack {
     Channel *_channel;
     int32 sendSize;
@@ -222,6 +231,7 @@ public:
 
 private:
     friend class EventLoop;
+    ATHENA_CHANNEL_TEST_FRIEND
 
     void eventLoopWrite(int msgId, const std::shared_ptr<google::protobuf::Message> &body, int64_t playerId);
 

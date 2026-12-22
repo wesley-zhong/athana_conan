@@ -23,6 +23,15 @@ namespace transport {
 
 class NetInterface;
 
+// 测试探针：单元测试需要在不跑 uv loop 的情况下调用私有的 releaseChannel（把 Channel 从注册表摘除）。
+// 仅当定义了 ATHENA_TRANSPORT_TESTING（测试目标专用编译定义）时才生效，生产代码不受影响
+#if defined(ATHENA_TRANSPORT_TESTING)
+struct EventLoopTestAccess;
+#define ATHENA_EVENTLOOP_TEST_FRIEND friend struct EventLoopTestAccess;
+#else
+#define ATHENA_EVENTLOOP_TEST_FRIEND
+#endif
+
 // stop 异步回调触发 onStopTriggered（protected，声明为友元）
 void async_stop_cb(uv_async_t *handler);
 
@@ -155,6 +164,9 @@ private:
 
     // loop 线程：tcp/timer 的 close 回调都完成后解除注册表持有
     friend class Channel;
+
+    // 仅单元测试：定义 ATHENA_TRANSPORT_TESTING 时放行测试探针，调用私有的 releaseChannel
+    ATHENA_EVENTLOOP_TEST_FRIEND
 
     void releaseChannel(Channel *channel);
 
